@@ -2,7 +2,7 @@
 
 Plants, props, textures and sky: Poly Haven (https://polyhaven.com), CC0. Some have been simplified, recoloured or resized.
 
-The furniture, light fittings, artwork, and the linen, boucle, tile, rug, worktop and stoneware textures were made for this project.
+The furniture, light fittings, taps, basins and toilets, artwork, the maigoya, hibiscus, duranta, aloe, agapanthus, banana and lawn grass plants, and the linen, boucle, tile, rug, worktop and stoneware textures were made for this project.
 
 ## three 0.188.0
 

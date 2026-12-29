@@ -2,7 +2,7 @@
 import { THREE, EffectComposer, RenderPass, ShaderPass, UnrealBloomPass, MeshBVH } from './vendor.js';
 
 const Q = new URLSearchParams(location.search + '&' + location.hash.slice(1)), $ = s => document.querySelector(s);
-const TOUCH = matchMedia('(pointer: coarse)').matches, LOW = Q.has('low') || TOUCH;
+const TOUCH = matchMedia('(pointer: coarse)').matches, WEAK = (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4, LOW = Q.has('low') || !Q.has('hq') && (TOUCH || WEAK);   // phones, tablets and small computers get the lighter setting by themselves
 const V3 = (a) => new THREE.Vector3(...a);
 const bar = $('#bar i'), msg = $('#msg');
 let done = 0, total = 1; const step = t => { done++; bar.style.width = Math.min(100, 100 * done / total) + '%'; if (t) msg.textContent = t; };
@@ -14,12 +14,12 @@ async function gz(u) { const r = await fetch(DIR + u); if (!r.ok) throw new Erro
 const TL = new THREE.TextureLoader(), texCache = {};
 function tex(u, srgb, rep = true, o = {}) {
   const k = u; if (texCache[k]) return texCache[k]; total++;
-  const t = texCache[k] = TL.load(DIR + u, () => step(), undefined, () => step());
+  const t = texCache[k] = TL.load(DIR + u, x => { const i = x.image; if (LOW && i.width >= 1024 && /^[tq]_/.test(u) && !/art/.test(u)) { const c = document.createElement('canvas'); c.width = i.width / 2; c.height = i.height / 2; c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); x.image = c; x.needsUpdate = true; } step(); }, undefined, () => step());   // half-size materials keep phones within their memory
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = t.wrapT = rep ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping; t.anisotropy = LOW ? 4 : 8; Object.assign(t, o); return t;
 }
 
 /* ---------- shared light state ---------- */
-const S = { uDay: { value: new THREE.Color(1, 1, 1) }, uLamp: { value: 1 }, uSun: { value: 1 }, uSh0: { value: null }, uSh1: { value: null }, uBl0: { value: null }, uM0: { value: new THREE.Matrix4() }, uM1: { value: new THREE.Matrix4() }, uGDd: { value: null }, uGDl: { value: null }, uGD: { value: new THREE.Vector4() }, uT: { value: 0 }, uSunDir: { value: new THREE.Vector3() }, uSunCol: { value: new THREE.Vector3(8, 7, 5) }, uTexel: { value: new THREE.Vector4() } };
+const S = { uDay: { value: new THREE.Color(1, 1, 1) }, uLamp: { value: 1 }, uSun: { value: 1 }, uSh0: { value: null }, uSh1: { value: null }, uBl0: { value: null }, uM0: { value: new THREE.Matrix4() }, uM1: { value: new THREE.Matrix4() }, uGDd: { value: null }, uGDl: { value: null }, uGD: { value: new THREE.Vector4() }, uT: { value: 0 }, uSunDir: { value: new THREE.Vector3() }, uSunCol: { value: new THREE.Vector3(8, 7, 5) }, uTexel: { value: new THREE.Vector4() }, uNr: { value: 0 } };
 
 const SHADOW = /* glsl */`
 uniform highp sampler2DShadow uSh0, uSh1; uniform mat4 uM0, uM1; uniform float uSun; uniform vec4 uTexel; uniform vec3 uSunCol; varying vec3 vW;
@@ -46,21 +46,27 @@ function patch(m, kind, opt = {}) {
       Object.assign(sh.uniforms, { uLd: { value: opt.day }, uLl: { value: opt.lamp }, uLs: { value: opt.scale } });
       vd += 'attribute vec2 luv; varying vec2 vL;\n'; v = v.replace('#include <begin_vertex>', '#include <begin_vertex>\n vL=luv;');
       fd += 'uniform sampler2D uLd,uLl; uniform vec2 uLs; varying vec2 vL;\n'; bake += 'bDay=texture2D(uLd,vL).rgb*uLs.x; bLamp=texture2D(uLl,vL).rgb*uLs.y;';
+    } else if (kind === 'dl') { // doors carry two sets of baked light, shut and open, blended by how far they have swung
+      Object.assign(sh.uniforms, { uLd: { value: opt.day }, uLl: { value: opt.lamp }, uLd2: { value: opt.day2 }, uLl2: { value: opt.lamp2 }, uLs: { value: opt.scale }, uOp: opt.open });
+      vd += 'attribute vec2 luv; varying vec2 vL;\n'; v = v.replace('#include <begin_vertex>', '#include <begin_vertex>\n vL=luv;');
+      fd += 'uniform sampler2D uLd,uLl,uLd2,uLl2; uniform vec2 uLs; uniform float uOp; varying vec2 vL;\n'; bake += 'bDay=mix(texture2D(uLd,vL).rgb,texture2D(uLd2,vL).rgb,uOp)*uLs.x; bLamp=mix(texture2D(uLl,vL).rgb,texture2D(uLl2,vL).rgb,uOp)*uLs.y;';
     } else if (kind === 'v') {
       Object.assign(sh.uniforms, { uLs: { value: opt.scale } });
       vd += 'attribute vec3 aDay,aLamp; varying vec3 vD,vP;\n'; v = v.replace('#include <begin_vertex>', '#include <begin_vertex>\n vD=aDay; vP=aLamp;');
       fd += 'uniform vec2 uLs; varying vec3 vD,vP;\n'; bake += 'bDay=pow(max(vD,0.),vec3(2.2))*uLs.x; bLamp=pow(max(vP,0.),vec3(2.2))*uLs.y;';
     } else if (kind === 'leaf') {
-      Object.assign(sh.uniforms, { uGDd: S.uGDd, uGDl: S.uGDl, uGD: S.uGD, uLs: { value: opt.scale }, uSway: { value: opt.sway || 0 } });
+      Object.assign(sh.uniforms, { uGDd: S.uGDd, uGDl: S.uGDl, uGD: S.uGD, uLs: { value: opt.scale }, uSway: { value: opt.sway || 0 }, uNr: S.uNr });
+      const swap = opt.side ? 'varying float vFd; ' : ''; // real leaves close by, flat sprays further off, exchanged grain by grain
+      vd += swap + (opt.side ? 'uniform float uNr;\n' : ''); fd += swap;
       vd += `attribute float aAO; attribute vec4 iTint; uniform sampler2D uGDd,uGDl; uniform vec4 uGD; uniform vec2 uLs; uniform float uT,uSway; varying vec3 vD,vP; varying vec4 vTint;\n`;
       v = v.replace('#include <begin_vertex>', `#include <begin_vertex>
         vec3 ip=(modelMatrix*instanceMatrix*vec4(0.,0.,0.,1.)).xyz; vec3 wp=(modelMatrix*instanceMatrix*vec4(position,1.)).xyz; vec2 g=vec2((wp.x-uGD.x)/uGD.z,(-wp.z-uGD.y)/uGD.w);
         float hh=clamp((wp.y-ip.y)/3.,0.,1.); bool inn=all(greaterThan(g,vec2(0.)))&&all(lessThan(g,vec2(1.)));
         vec3 gd=inn?textureLod(uGDd,g,2.).rgb*uLs.x:vec3(.45,.5,.62); vec3 gl=inn?textureLod(uGDl,g,2.).rgb*uLs.y:vec3(0.);
         vec3 up=vec3(.50,.58,.80); vD=mix(gd*1.05,up,smoothstep(0.,1.,hh)*.85)*(.35+.75*aAO); vP=gl*(1.-hh)*.8; vTint=iTint;
-        float w=sin(uT*1.3+ip.x*1.7+wp.x*.9)+.6*sin(uT*2.9+ip.z*2.3+wp.y*2.); transformed+=vec3(w,0.,w*.6)*uSway*smoothstep(0.,1.,(wp.y-ip.y)*.6);`);
+        float w=sin(uT*1.3+ip.x*1.7+wp.x*.9)+.6*sin(uT*2.9+ip.z*2.3+wp.y*2.); transformed+=vec3(w,0.,w*.6)*uSway*smoothstep(0.,1.,(wp.y-ip.y)*.6); ${opt.side ? 'vFd=clamp((distance(ip,cameraPosition)-uNr*.92)/(uNr*.08+.0001),0.,1.);' : ''} ${opt.fade ? `transformed*=1.-smoothstep(${(opt.fade * .7).toFixed(1)},${opt.fade.toFixed(1)},distance(ip,cameraPosition));` : ''}`);
       fd += 'varying vec3 vD,vP; varying vec4 vTint;\n'; bake += 'bDay=vD; bLamp=vP;';
-      f = f.replace('#include <map_fragment>', `#include <map_fragment>\n diffuseColor.rgb*=vTint.rgb; ${opt.a2c ? 'diffuseColor.a=clamp((diffuseColor.a-.42)/max(fwidth(diffuseColor.a),.0001)+.5,0.,1.); if(diffuseColor.a<.02) discard;' : ''}`);
+      f = f.replace('#include <map_fragment>', `${opt.side ? (opt.side > 0 ? 'if(ign(gl_FragCoord.xy)<vFd) discard;' : 'if(ign(gl_FragCoord.xy)>=vFd) discard;') : ''}\n#include <map_fragment>\n diffuseColor.rgb*=vTint.rgb; ${opt.a2c ? 'diffuseColor.a=clamp((diffuseColor.a-.42)/max(fwidth(diffuseColor.a),.0001)+.5,0.,1.); if(diffuseColor.a<.02) discard;' : ''}`);
       f = f.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n normal=normalize(vNormal);');
     }
     if (opt.con !== undefined) { // keep the picture's grain but steer its average colour
@@ -90,18 +96,20 @@ function patch(m, kind, opt = {}) {
       fd += `uniform vec3 uBp,uBl,uBh; uniform mat3 uBr,uBf; vec3 boxed(vec3 d){ vec3 r=uBr*d,p=uBr*(vW-uBp); r+=step(abs(r),vec3(1e-5))*2e-5; p=clamp(p,uBl+.01,uBh-.01); vec3 a=(uBh-p)/r,b=(uBl-p)/r; vec3 m=max(a,b); float t=min(min(m.x,m.y),m.z); return normalize(uBf*(p+r*max(t,.01))); }\n`;
       f = f.replace('#include <envmap_physical_pars_fragment>', THREE.ShaderChunk.envmap_physical_pars_fragment.replace('envMapRotation * reflectVec', 'boxed(reflectVec)'));
     }
-    f = f.replace('#include <opaque_fragment>', 'if(!(outgoingLight.r+outgoingLight.g+outgoingLight.b<1e4)) outgoingLight=vec3(0.); outgoingLight=min(outgoingLight,vec3(24.));\n#include <opaque_fragment>');
+    f = f.replace('#include <opaque_fragment>', 'if(!(outgoingLight.r+outgoingLight.g+outgoingLight.b<1e4)) outgoingLight=vec3(0.); outgoingLight=min(outgoingLight,vec3(6.));\n#include <opaque_fragment>');
     sh.vertexShader = vd + v; sh.fragmentShader = f.replace('#include <common>', '#include <common>\n' + fd);
   };
-  m.customProgramCacheKey = () => kind + JSON.stringify([!!opt.nr, opt.rough >= 0, opt.con !== undefined, !!opt.macro, !!opt.box, !!opt.metal, !!opt.a2c, opt.rmul, opt.thin, opt.cloth]);
+  m.customProgramCacheKey = () => kind + JSON.stringify([!!opt.nr, opt.rough >= 0, opt.con !== undefined, !!opt.macro, !!opt.box, !!opt.metal, !!opt.a2c, opt.rmul, opt.thin, opt.cloth, opt.side, opt.fade]);
   return m;
 }
 
 /* ---------- main ---------- */
-const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+function stop(t) { document.body.classList.remove('ready'); document.body.classList.add('failed'); if (!$('#load')) { const d = document.createElement('div'); d.id = 'load'; d.innerHTML = '<h1>Kivuli Orchard</h1><p id="msg" aria-live="polite"></p>'; document.body.appendChild(d); } $('#msg').textContent = t; const s = $('#still'); if (s) s.src = (window.KIVULI_DATA || 'data/') + 'still.webp'; }
+let renderer; try { renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' }); } catch (e) { stop('This walkthrough needs 3D graphics (WebGL), and this browser cannot provide it right now. Turn on hardware acceleration in the browser settings, or open this page in a current Chrome, Edge, Safari or Firefox. The picture shows the living room.'); throw e; }
+renderer.domElement.addEventListener('webglcontextlost', e => { e.preventDefault(); stop('The browser stopped the 3D view, usually because the device ran short of memory. Close other tabs and reload this page.'); });
 renderer.shadowMap.enabled = false; renderer.toneMapping = THREE.NoToneMapping; $('#view').appendChild(renderer.domElement);
 const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(68, 1, .04, 900); cam.rotation.order = 'YXZ';
-const state = { evening: false, lamps: true, ready: false, ev: 0, q: LOW ? 1 : 1.5 };
+const state = { evening: false, lamps: true, ready: false, ev: 0, q: LOW ? 1.25 : 1.5, lite: 0 };
 const EX = { eIn: 2.7, eOut: 7, dIn: 6.8, dOut: 1.12, dLamp: .24 }; window.K = { EX, state, cam, scene, renderer, S, THREE };
 
 (async () => {
@@ -111,7 +119,7 @@ const EX = { eIn: 2.7, eOut: 7, dIn: 6.8, dOut: 1.12, dLamp: .24 }; window.K = {
   const home = new THREE.Group(); { const [x, y, z] = man.home.p; home.position.set(x, z, -y); home.rotation.y = man.home.yaw * Math.PI / 180; home.updateMatrixWorld(true); }
   const H = (x, y, z) => home.localToWorld(new THREE.Vector3(x, z, -y));
   const lmTex = (u) => tex(u, true, false, { flipY: false, generateMipmaps: false, minFilter: THREE.LinearFilter, anisotropy: 1 });
-  const LM = { lmL: { day: lmTex('lm_L_day.webp'), lamp: lmTex('lm_L_lamp.webp'), scale: new THREE.Vector2(SC.day / 4, SC.lamp) }, lmE: { day: lmTex('lm_E_day.webp'), lamp: lmTex('lm_E_lamp.webp'), scale: new THREE.Vector2(SC.day / 4, SC.lamp) }, gd: { day: lmTex('lm_G_day.webp'), lamp: lmTex('lm_G_lamp.webp'), scale: new THREE.Vector2(SC.day, .5) } };
+  const LM = { lmL: { day: lmTex('lm_L_day.webp'), lamp: lmTex('lm_L_lamp.webp'), scale: new THREE.Vector2(SC.day / 4, SC.lamp) }, lmE: { day: lmTex('lm_E_day.webp'), lamp: lmTex('lm_E_lamp.webp'), scale: new THREE.Vector2(SC.day / 4, SC.lamp) }, lmJ: { day: lmTex('lm_J_day.webp'), lamp: lmTex('lm_J_lamp.webp'), scale: new THREE.Vector2(SC.day / 3, SC.lamp) }, dl: { day: lmTex('lm_DC_day.webp'), lamp: lmTex('lm_DC_lamp.webp'), day2: lmTex('lm_DO_day.webp'), lamp2: lmTex('lm_DO_lamp.webp'), scale: new THREE.Vector2(SC.day / 3, SC.lamp) }, gd: { day: lmTex('lm_G_day.webp'), lamp: lmTex('lm_G_lamp.webp'), scale: new THREE.Vector2(SC.day, .5) } };
   S.uGDd.value = LM.gd.day; S.uGDl.value = LM.gd.lamp;
 
   /* sky */
@@ -134,8 +142,8 @@ const EX = { eIn: 2.7, eOut: 7, dIn: 6.8, dOut: 1.12, dLamp: .24 }; window.K = {
   /* materials */
   const matCache = {}, THIN = { Curtain_Linen: [.55, .05], Shade_Linen: [.35, .03], Leaf_Olive: [.5, .012] };
   function material(c) {
-    const kind = c.set === 'v' || c.set === 'door' ? 'v' : 'lm', key = [c.mat, c.set === 'door' ? 'v' : c.set, c.room || 'out'].join('|'); if (matCache[key]) return matCache[key];
-    const d = man.mats[c.mat] || { col: [.3, .3, .3], rough: .7, metal: 0 }, m = new THREE.MeshStandardMaterial({ roughness: d.rough >= 0 ? d.rough : 1, metalness: d.metal || 0 }), o = { rough: d.rough, metal: d.metal, ...(kind === 'lm' ? LM[c.set] : { scale: new THREE.Vector2(SC.day, SC.lamp) }) };
+    const kind = c.set === 'v' || c.set === 'door' ? 'v' : c.set === 'dl' ? 'dl' : 'lm', key = [c.mat, c.set === 'door' ? 'v' : c.set, c.room || 'out', kind === 'dl' ? c.name : ''].join('|'); if (matCache[key]) return matCache[key];
+    const d = man.mats[c.mat] || { col: [.3, .3, .3], rough: .7, metal: 0 }, m = new THREE.MeshStandardMaterial({ roughness: d.rough >= 0 ? d.rough : 1, metalness: d.metal || 0 }), o = { rough: d.rough, metal: d.metal, ...(kind === 'dl' ? { ...LM.dl, open: doorG[c.name.slice(5)].open } : kind === 'lm' ? LM[c.set] : { scale: new THREE.Vector2(SC.day, SC.lamp) }) };
     if (d.tex) {
       m.map = tex(`t_${d.tex}_d.webp`, true); m.color.setRGB(...d.mul); o.con = d.con; o.mean = d.mean; if (d.tex === 'art') { m.color.set(0xffffff); o.con = 1; }
       if (d.ns && !(LOW && d.ns < .5)) { m.normalMap = tex(`t_${d.tex}_n.webp`, false); m.normalScale.set(d.ns, d.ns); o.nr = 1; } else if (d.rough < 0) { m.normalMap = tex(`t_${d.tex}_n.webp`, false); m.normalScale.set(0, 0); o.nr = 1; }
@@ -154,8 +162,8 @@ const EX = { eIn: 2.7, eOut: 7, dIn: 6.8, dOut: 1.12, dLamp: .24 }; window.K = {
 
   /* geometry */
   function build(c, buf) {
-    const g = new THREE.BufferGeometry(), n = c.nv, p = new Uint16Array(buf, c.p, n * 4), P = new Float32Array(n * 3), s = [0, 1, 2].map(i => (c.hi[i] - c.lo[i]) / 65535);
-    for (let i = 0; i < n; i++) { P[i * 3] = c.lo[0] + p[i * 4] * s[0]; P[i * 3 + 1] = c.lo[1] + p[i * 4 + 1] * s[1]; P[i * 3 + 2] = c.lo[2] + p[i * 4 + 2] * s[2]; }
+    const g = new THREE.BufferGeometry(), n = c.nv, p = new Uint16Array(buf, c.p, n * 4), P = new Float32Array(n * 3), lo = c.ql || c.lo, hi = c.qh || c.hi, s = [0, 1, 2].map(i => (hi[i] - lo[i]) / 65535);
+    for (let i = 0; i < n; i++) { P[i * 3] = lo[0] + p[i * 4] * s[0]; P[i * 3 + 1] = lo[1] + p[i * 4 + 1] * s[1]; P[i * 3 + 2] = lo[2] + p[i * 4 + 2] * s[2]; }
     g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(new Int8Array(buf, c.n, n * 4), 4), 3, 0, true));
     let uv = new Float32Array(buf.slice(c.uv, c.uv + n * 8)); const d = man.mats[c.mat]; if (d && d.tex && d.tex !== 'art') { for (let i = 0; i < n; i++) { const a = uv[i * 2] / d.rep, b = uv[i * 2 + 1] / d.rep; if (d.rot) { uv[i * 2] = b; uv[i * 2 + 1] = a; } else { uv[i * 2] = a; uv[i * 2 + 1] = b; } } }
     g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); if (c.uv2 !== undefined) g.setAttribute('luv', new THREE.BufferAttribute(new Uint16Array(buf, c.uv2, n * 2), 2, true));
@@ -163,10 +171,11 @@ const EX = { eIn: 2.7, eOut: 7, dIn: 6.8, dOut: 1.12, dLamp: .24 }; window.K = {
     if (c.ao !== undefined) g.setAttribute('aAO', new THREE.BufferAttribute(new Uint8Array(buf, c.ao, n), 1, true));
     g.setIndex(new THREE.BufferAttribute(c.i32 ? new Uint32Array(buf, c.i, c.ni) : new Uint16Array(buf, c.i, c.ni), 1)); g.boundingBox = new THREE.Box3(V3(c.lo), V3(c.hi)); g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere()); return g;
   }
-  const solids = [], doorG = {}, mirrors = [];
-  for (const d of man.doors) { const o = new THREE.Group(); o.position.set(d.hinge[0], 0, -d.hinge[1]); home.add(o); doorG[d.name] = { ...d, o, a: 0, t: 0 }; } scene.add(home);
+  const solids = [], doorG = {}, mirrors = [];   // mirrors: true reflections while you stand in front of one
+  for (const d of man.doors) { const o = new THREE.Group(); o.position.set(d.hinge[0], 0, -d.hinge[1]); home.add(o); doorG[d.name] = { ...d, o, a: 0, t: 0, open: { value: 0 } }; } scene.add(home);
   for (const c of man.chunks) {
     const g = build(c, geo), door = c.name.startsWith('door_') && doorG[c.name.slice(5)], m = new THREE.Mesh(g, c.set === 'glass' ? glass : c.set === 'glow' ? glowM[c.mat] : material(c)); m.userData = { mat: c.mat, set: c.set, name: c.name }; if (c.set === 'glass') m.renderOrder = 5;
+    if (c.mat === 'Mirror' && !LOW) mirrors.push(m);
     if (door) door.o.add(m); else { m.matrixAutoUpdate = false; scene.add(m); }
     if (c.set !== 'glow' && !door && !/^(Curtain|Leaf|Twig|Book|Paper|Velvet|Knit|Linen_Stripe|Metal_Br|Art)/.test(c.mat)) solids.push(m);
   }
@@ -174,19 +183,31 @@ const EX = { eIn: 2.7, eOut: 7, dIn: 6.8, dOut: 1.12, dLamp: .24 }; window.K = {
   step('Hanging the lights');
 
   /* plants */
-  const PL = [], leafU = { scale: LM.gd.scale };
-  const cellOf = 9, far = { tree: 400, shrub: 48, small: 17 };
+  let matLawn = null; const PL = [], leafU = { scale: LM.gd.scale };
+  const cellOf = 9, far = { tree: 400, shrub: 48, small: 17 }, NEAR = [];
   const depthLeaf = {};
   for (const k in man.inst) {
-    const sp = man.plants[k], list = man.inst[k], lt = tex(`p_${sp.tex}.webp`, true, false, { anisotropy: 4 }); const leafMat = patch(new THREE.MeshStandardMaterial({ map: lt, roughness: .62, side: THREE.DoubleSide, alphaToCoverage: true, transparent: false, envMap: skyEnv, envMapIntensity: .5 }), 'leaf', { scale: leafU.scale, a2c: 1, sway: sp.kind === 'tree' ? .035 : .012 }); outside.mats.push(leafMat);
-    const parts = [[build(sp.leaf, pgeo), leafMat, 1]]; if (sp.bark) { const bm = patch(new THREE.MeshStandardMaterial({ map: tex(`p_${sp.btex}_bark.webp`, true, true), roughness: .92, envMap: skyEnv, envMapIntensity: .4 }), 'leaf', { scale: leafU.scale, sway: sp.kind === 'tree' ? .035 : .012 }); const bg = build(sp.bark, pgeo); bg.setAttribute('aAO', new THREE.BufferAttribute(new Uint8Array(sp.bark.nv).fill(190), 1, true)); parts.push([bg, bm, 0]); }
+    const sp = man.plants[k], list = man.inst[k], lt = tex(`p_${sp.tex}.webp`, true, false, { anisotropy: 4 }); const leafMat = patch(new THREE.MeshStandardMaterial({ map: lt, roughness: .62, side: THREE.DoubleSide, alphaToCoverage: true, transparent: false, envMap: skyEnv, envMapIntensity: .5 }), 'leaf', { scale: leafU.scale, a2c: 1, sway: sp.kind === 'tree' ? .035 : .012, side: sp.near && !LOW ? -1 : 0, fade: sp.kind === 'small' ? 17 : 0 }); outside.mats.push(leafMat);
+    const parts = [[build(sp.leaf, pgeo), leafMat, 1]]; if (sp.bark) { const bm = patch(new THREE.MeshStandardMaterial({ map: tex(`p_${sp.btex}_bark.webp`, true, true), roughness: .92, envMap: skyEnv, envMapIntensity: .4 }), 'leaf', { scale: leafU.scale, sway: sp.kind === 'tree' ? .035 : .012, side: sp.near && !LOW ? -1 : 0 }); const bg = build(sp.bark, pgeo); bg.setAttribute('aAO', new THREE.BufferAttribute(new Uint8Array(sp.bark.nv).fill(190), 1, true)); parts.push([bg, bm, 0]); }
+    const tint = (g, j, i) => { const h = Math.sin(i[0] * 12.9898 + i[2] * 78.233) * 43758.5453, r = h - Math.floor(h), r2 = (r * 97.3) % 1, v = .86 + r * .3; if (k.startsWith('lucida')) g.attributes.iTint.setXYZW(j, v * .84, v * 1.02, v * .62, 1); else g.attributes.iTint.setXYZW(j, v * (1 + r2 * .08), v, v * (.92 + r2 * .1), 1); };
+    if (sp.near && !LOW) { const g = build(sp.near, pgeo), mt = patch(new THREE.MeshStandardMaterial({ map: tex(`p_${sp.ntex}.webp`, true, true, { anisotropy: 4 }), roughness: .55, side: THREE.DoubleSide, alphaToCoverage: true, envMap: skyEnv, envMapIntensity: .5 }), 'leaf', { scale: leafU.scale, a2c: 1, sway: .012, side: 1 }); outside.mats.push(mt); g.setAttribute('iTint', new THREE.InstancedBufferAttribute(new Float32Array(list.length * 4), 4)); const im = new THREE.InstancedMesh(g, mt, list.length); im.count = 0; im.visible = false; im.frustumCulled = false; im.userData = { kind: 'near', leaf: 1 }; scene.add(im); NEAR.push({ im, tint, list: list.map(i => ({ i, c: new THREE.Vector3(i[0], i[1] + .5, i[2]), r: Math.max(i[4], .5), M: new THREE.Matrix4() })), sig: '' }); }
     const cells = {}; for (const i of list) { const cs = sp.kind === 'tree' ? 14 : cellOf, key = Math.floor(i[0] / cs) + ',' + Math.floor(i[2] / cs); (cells[key] = cells[key] || []).push(i); }
     for (const ck in cells) { const L = cells[ck]; for (const [g0, mt, isLeaf] of parts) {
       const g = g0.clone(); g.setAttribute('iTint', new THREE.InstancedBufferAttribute(new Float32Array(L.length * 4), 4)); const im = new THREE.InstancedMesh(g, mt, L.length), M = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
-      L.forEach((i, j) => { const h = Math.sin(i[0] * 12.9898 + i[2] * 78.233) * 43758.5453, r = h - Math.floor(h), r2 = (r * 97.3) % 1; e.set((r - .5) * .1, i[3], (r2 - .5) * .1); q.setFromEuler(e); M.compose(new THREE.Vector3(i[0], i[1], i[2]), q, new THREE.Vector3(i[4], i[5], i[4])); im.setMatrixAt(j, M); const v = .86 + r * .3; if (isLeaf) { const luc = k.startsWith('lucida'); if (luc) { g.attributes.iTint.setXYZW(j, v * .84, v * 1.02, v * .62, 1); return; } g.attributes.iTint.setXYZW(j, v * (1 + r2 * .08), v, v * (.92 + r2 * .1), 1); } else g.attributes.iTint.setXYZW(j, 1, 1, 1, 0); });
+      L.forEach((i, j) => { const h = Math.sin(i[0] * 12.9898 + i[2] * 78.233) * 43758.5453, r = h - Math.floor(h), r2 = (r * 97.3) % 1; e.set((r - .5) * .1, i[3], (r2 - .5) * .1); q.setFromEuler(e); M.compose(new THREE.Vector3(i[0], i[1], i[2]), q, new THREE.Vector3(i[4], i[5], i[4])); im.setMatrixAt(j, M); if (isLeaf) { if (sp.near && !LOW) NEAR[NEAR.length - 1].list.find(q => q.i === i).M.copy(M); tint(g, j, i); } else g.attributes.iTint.setXYZW(j, 1, 1, 1, 0); });
       im.computeBoundingSphere(); im.userData = { split: isLeaf ? 0 : sp.split, kind: sp.kind, leaf: isLeaf, far: far[sp.kind], c: im.boundingSphere.center.clone(), r: im.boundingSphere.radius }; scene.add(im); PL.push(im); } }
     await 0;
   }
+  /* lawn: small tufts of grass, thick beside paths and beds */
+  for (const k in man.lawn || {}) {
+    const sp = man.plants[k], a = new Float32Array(pgeo.slice(man.lawn[k].o, man.lawn[k].o + man.lawn[k].n * 20)), g0 = build(sp.leaf, pgeo), cells = {}, F = LOW ? 8 : 15; const mt = matLawn = matLawn || patch(new THREE.MeshStandardMaterial({ map: tex('p_lawn.webp', true, true), roughness: .8, side: THREE.DoubleSide, envMap: skyEnv, envMapIntensity: .4 }), 'leaf', { scale: leafU.scale, sway: .05, fade: F }); outside.mats.push(mt);
+    for (let i = 0; i < man.lawn[k].n; i += LOW ? 3 : 1) { const key = Math.floor(a[i * 5] / 6) + ',' + Math.floor(a[i * 5 + 2] / 6); (cells[key] = cells[key] || []).push(i * 5); }
+    for (const ck in cells) { const L = cells[ck], g = g0.clone(), t = new Float32Array(L.length * 4), im = new THREE.InstancedMesh(g, mt, L.length), M = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+      L.forEach((o, j) => { const s = a[o + 4], h = Math.sin(a[o] * 41.3 + a[o + 2] * 17.7) * 9731.7, r = h - Math.floor(h); q.setFromAxisAngle(up, a[o + 3]); M.compose(new THREE.Vector3(a[o], a[o + 1], a[o + 2]), q, new THREE.Vector3(s, s, s)); im.setMatrixAt(j, M); t.set([.82 + r * .36, .86 + r * .26, .8 + r * .2, 1], j * 4); });
+      g.setAttribute('iTint', new THREE.InstancedBufferAttribute(t, 4)); im.computeBoundingSphere(); im.userData = { kind: 'small', leaf: true, far: F, c: im.boundingSphere.center.clone(), r: im.boundingSphere.radius }; scene.add(im); PL.push(im); }
+  }
+  /* which shrubs are close enough to show every leaf */
+  const vd3 = new THREE.Vector3(); function closeUp() { const R = S.uNr.value; if (!R) return; cam.getWorldDirection(vd3); for (const n of NEAR) { const L = [], c = cam.position; let sig = ''; n.list.forEach((q, j) => { const dx = q.c.x - c.x, dy = q.c.y - c.y, dz = q.c.z - c.z, d = Math.hypot(dx, dy, dz); if (d < R + 1 && (d < 1.6 || (dx * vd3.x + dy * vd3.y + dz * vd3.z) / d > .25)) { L.push(q); sig += j + ','; } }); if (sig === n.sig) continue; n.sig = sig; L.forEach((q, j) => { n.im.setMatrixAt(j, q.M); n.tint(n.im.geometry, j, q.i); }); n.im.count = L.length; n.im.visible = L.length > 0; n.im.instanceMatrix.needsUpdate = true; n.im.geometry.attributes.iTint.needsUpdate = true; } }
 
   /* sun shadows: two pictures taken from the sun, one close around the home, one for the whole site */
   const shScene = (() => { const mk = (map, inst) => new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide, map, alphaTest: map ? .4 : 0 }); const plain = mk(null); return { plain, leaf: {} , mk }; })();
@@ -196,19 +217,20 @@ const EX = { eIn: 2.7, eOut: 7, dIn: 6.8, dOut: 1.12, dLamp: .24 }; window.K = {
   for (const [k, s] of [['uM0', sh0], ['uM1', sh1]]) S[k].value.multiplyMatrices(bias, new THREE.Matrix4().multiplyMatrices(s.c.projectionMatrix, s.c.matrixWorldInverse)); S.uSh0.value = sh0.rt.depthTexture; S.uSh1.value = sh1.rt.depthTexture; S.uTexel.value.set(.022 / 17.2, .05 / 66, .0004, .0005);
   function shadows(which = [sh0, sh1]) {
     const sw = [], hid = []; scene.traverse(o => { if (!o.isMesh) return; const u = o.userData; if (o === sky || u.set === 'glass' || u.set === 'glow' || !o.visible && !u.kind) { if (o.visible) { hid.push(o); o.visible = false; } return; }
-      if (u.kind === 'small') { hid.push(o); u.v = o.visible; o.visible = false; return; } sw.push([o, o.material, o.visible]); o.visible = true; if (u.kind && u.leaf && u.kind !== 'prop') { const t = o.material.map; o.material = shScene.leaf[t.uuid] = shScene.leaf[t.uuid] || shScene.mk(t); } else o.material = shScene.plain; });
+      if (u.kind === 'small' || u.kind === 'near') { hid.push(o); u.v = o.visible; o.visible = false; return; } sw.push([o, o.material, o.visible]); o.visible = true; if (u.kind && u.leaf && u.kind !== 'prop') { const t = o.material.map; o.material = shScene.leaf[t.uuid] = shScene.leaf[t.uuid] || shScene.mk(t); } else o.material = shScene.plain; });
     for (const s of which) { renderer.setRenderTarget(s.rt); renderer.clear(); renderer.render(scene, s.c); } renderer.setRenderTarget(null); for (const [o, m, v] of sw) { o.material = m; o.visible = v; } for (const o of hid) o.visible = o.userData.v ?? true;
   }
 
   /* reflections, photographed from the middle of each room once the light is right */
   const cubeRT = new THREE.WebGLCubeRenderTarget(LOW ? 128 : 256, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }), cubeCam = new THREE.CubeCamera(.05, 200, cubeRT); scene.add(cubeCam); let eveEnv = null;
   function probes() {
+    const nr = S.uNr.value; S.uNr.value = 0; for (const n of NEAR) n.im.visible = false;
     const env = state.evening ? (eveEnv = eveEnv || pm.fromScene(eveSc, 0, .1, 100).texture) : skyEnv; for (const m of outside.mats) m.envMap = env; glass.visible = true; const g = glass.uniforms; g.k.value = 1;
     for (const n in rooms) for (const m of rooms[n].mats) m.envMap = env;
     for (const n in rooms) { const r = rooms[n]; if (!r.mats.length) continue; cubeCam.position.copy(r.p); cubeCam.update(renderer, scene); const old = r.env; r.env = pm.fromCubemap(cubeRT.texture); r.env.texture.name = n; for (const m of r.mats) m.envMap = r.env.texture; old && old.dispose(); }
-    outside.env = env;
+    outside.env = env; S.uNr.value = nr; for (const n of NEAR) { n.im.visible = n.im.count > 0; }
   }
-  window.K.probes = probes; window.K.shadows = shadows;
+  S.uNr.value = LOW ? 0 : 5.2; window.K.probes = probes; window.K.shadows = shadows;
 
   /* post */
   const comp = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: LOW ? 2 : 4 })); comp.addPass(new RenderPass(scene, cam)); const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), .16, .7, 1.0); comp.addPass(bloom);
@@ -220,6 +242,17 @@ const EX = { eIn: 2.7, eOut: 7, dIn: 6.8, dOut: 1.12, dLamp: .24 }; window.K = {
     float h(vec2 p){ return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453); }
     void main(){ vec3 c=texture2D(tDiffuse,v).rgb; vec3 b=(texture2D(tDiffuse,v+vec2(px.x,0.)).rgb+texture2D(tDiffuse,v-vec2(px.x,0.)).rgb+texture2D(tDiffuse,v+vec2(0.,px.y)).rgb+texture2D(tDiffuse,v-vec2(0.,px.y)).rgb)*.25; vec3 lc=min(c,vec3(4.)),lb=min(b,vec3(4.)); c=max(c+(lc-lb)*.22,0.); vec2 q=v-.5; c*=ex*warm*(1.-dot(q,q)*.38); c=agx(c); c=mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c)); c+=(h(gl_FragCoord.xy)-.5)/255.*1.6; gl_FragColor=vec4(c*(1.-fade),1.); }` }); comp.addPass(fin); window.K.fin = fin; window.K.bloom = bloom;
   function size() { const w = innerWidth, h = innerHeight; renderer.setPixelRatio(Math.min(devicePixelRatio, state.q)); renderer.setSize(w, h); comp.setPixelRatio(renderer.getPixelRatio()); comp.setSize(w, h); cam.aspect = w / h; cam.fov = w < h ? 82 : 66; cam.updateProjectionMatrix(); fin.uniforms.px.value.set(1 / (w * renderer.getPixelRatio()), 1 / (h * renderer.getPixelRatio())); } addEventListener('resize', size); size();
+
+  /* mirrors */
+  const mrt = mirrors.length ? new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 2 }) : null, mcam = new THREE.PerspectiveCamera(), mtx = new THREE.Matrix4(), mirM = mrt && new THREE.ShaderMaterial({ uniforms: { t: { value: mrt.texture }, m: { value: mtx } }, vertexShader: 'uniform mat4 m; varying vec4 u; void main(){ vec4 w=modelMatrix*vec4(position,1.); u=m*w; gl_Position=projectionMatrix*viewMatrix*w; }', fragmentShader: 'uniform sampler2D t; varying vec4 u; void main(){ gl_FragColor=vec4(texture2DProj(t,u).rgb*vec3(.90,.93,.915),1.); }' });
+  for (const m of mirrors) { const g = m.geometry, P = g.attributes.position, I = g.index.array, a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), best = {}; for (let i = 0; i < I.length; i += 3) { a.fromBufferAttribute(P, I[i]); b.fromBufferAttribute(P, I[i + 1]).sub(a); c.fromBufferAttribute(P, I[i + 2]).sub(a); b.cross(c); const s = b.length(); if (s < 1e-9) continue; b.divideScalar(s); const k = b.toArray().map(v => v.toFixed(1)).join(); const q = best[k] = best[k] || { s: 0, n: b.clone(), p: a.clone() }; q.s += s; } const F = Object.values(best).sort((x, y) => y.s - x.s).slice(0, 2); m.userData.faces = F; }   // the large faces; the one turned towards you is the mirror
+  const mv = new THREE.Vector3(), mt = new THREE.Vector3(), mq = new THREE.Vector4(), mpl = new THREE.Plane(), mfr = new THREE.Frustum(), mpv = new THREE.Matrix4();
+  function mirrorPass() { let hit = null, hf = null, bd = 6; if (!mrt || state.lite) return null; mfr.setFromProjectionMatrix(mpv.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); for (const m of mirrors) { if (!mfr.intersectsBox(m.geometry.boundingBox)) continue; m.geometry.boundingBox.getCenter(mv); const d = mv.distanceTo(cam.position); if (d > bd) continue; for (const f of m.userData.faces) if (mt.subVectors(cam.position, f.p).dot(f.n) > .02) { hit = m; hf = f; bd = d; break; } }
+    if (!hit) return null; const n = hf.n, p = hf.p, refl = v => v.addScaledVector(n, -2 * (v.dot(n) - p.dot(n))); const W = Math.round(renderer.domElement.width * .75), HH = Math.round(renderer.domElement.height * .75); if (mrt.width !== W || mrt.height !== HH) mrt.setSize(W, HH);
+    refl(mcam.position.copy(cam.position)); cam.getWorldDirection(mt).add(cam.position); refl(mt); mcam.up.set(0, 1, 0).applyQuaternion(cam.quaternion).reflect(n); mcam.lookAt(mt); mcam.near = cam.near; mcam.far = cam.far; mcam.updateMatrixWorld(); mcam.projectionMatrix.copy(cam.projectionMatrix);
+    mtx.set(.5, 0, 0, .5, 0, .5, 0, .5, 0, 0, .5, .5, 0, 0, 0, 1).multiply(mcam.projectionMatrix).multiply(mcam.matrixWorldInverse);
+    mpl.setFromNormalAndCoplanarPoint(n, p).applyMatrix4(mcam.matrixWorldInverse); mq.set(mpl.normal.x, mpl.normal.y, mpl.normal.z, mpl.constant); const e = mcam.projectionMatrix.elements, qx = (Math.sign(mq.x) + e[8]) / e[0], qy = (Math.sign(mq.y) + e[9]) / e[5], qw = (1 + e[10]) / e[14]; mq.multiplyScalar(2 / (mq.x * qx + mq.y * qy - mq.z + mq.w * qw)); e[2] = mq.x; e[6] = mq.y; e[10] = mq.z + 1 - .002; e[14] = mq.w; mcam.projectionMatrixInverse.copy(mcam.projectionMatrix).invert();
+    hit.visible = false; const o = renderer.getRenderTarget(); renderer.setRenderTarget(mrt); renderer.clear(); renderer.render(scene, mcam); renderer.setRenderTarget(o); hit.visible = true; const old = hit.material; hit.material = mirM; return () => { hit.material = old; }; }
 
   /* walking */
   const cg = []; for (const m of solids) { if (/^(Metal_Black|Timber_Natural)$/.test(m.userData.mat) && m.geometry.index.count > 90000) { } cg.push(m.geometry); }
@@ -248,20 +281,20 @@ const EX = { eIn: 2.7, eOut: 7, dIn: 6.8, dOut: 1.12, dLamp: .24 }; window.K = {
   const places = $('#places'); for (const n in VIEWS) { const b = document.createElement('button'); b.textContent = n; b.onclick = () => { soft(() => go(n)); places.classList.remove('open'); $('#p').setAttribute('aria-expanded', false); }; places.appendChild(b); } $('#p').onclick = () => { const o = places.classList.toggle('open'); $('#p').setAttribute('aria-expanded', o); };
 
   const target = () => { const i = inHome(cam.position); if (state.evening) return i ? EX.eIn : EX.eOut; return i ? EX.dIn : EX.dOut; };
-  let last = performance.now(), frames = 0, ft = 0, slow = 0; const wish = new THREE.Vector3(), prev = new THREE.Vector3();
+  let last = performance.now(), frames = 0, fast = 0, ft = 0, slow = 0; const wish = new THREE.Vector3(), prev = new THREE.Vector3();
   function tick(now) {
     requestAnimationFrame(tick); const dt = Math.min(.05, (now - last) / 1000); const raw = now - last; last = now; S.uT.value = now / 1000;
     if (job) { fade = Math.min(1, fade + dt * 6); if (fade >= 1) { job(); job = null; } } else fade = Math.max(0, fade - dt * 3.5); fin.uniforms.fade.value = fade;
     const f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - joy.y, r = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) + joy.x, tn = (keys.ArrowLeft ? 1 : 0) - (keys.ArrowRight ? 1 : 0); yaw += tn * dt * 1.7; const sp = (keys.ShiftLeft ? 3.4 : 1.7) * dt; wish.set(-Math.sin(yaw) * f + Math.cos(yaw) * r, 0, -Math.cos(yaw) * f - Math.sin(yaw) * r); if (wish.lengthSq() > 1) wish.normalize(); prev.copy(pos); const n = Math.max(1, Math.ceil(sp / .08)); for (let i = 0; i < n; i++) { pos.addScaledVector(wish, sp / n); resolve(pos); }
     const g = ground(pos); if (g !== null) { if (g > pos.y + .3) pos.copy(prev); else { if (g >= pos.y - .32) { pos.y = g; vy = 0; } else { vy += 9.8 * dt; pos.y = Math.max(g, pos.y - vy * dt); } } } else pos.copy(prev); eyeY += (pos.y - eyeY) * Math.min(1, dt * 12); cam.position.set(pos.x, eyeY + EYE, pos.z); cam.rotation.set(pitch, yaw, 0);
     near = null; let bd = 9; for (const k in doorG) { const d = doorG[k], q = d.o.localToWorld(t2.set((d.lo[0] + d.hi[0]) / 2, 1.2, -(d.lo[1] + d.hi[1]) / 2)); const l = Math.hypot(q.x - pos.x, q.z - pos.z); q.sub(cam.position).normalize(); const fx = -Math.sin(yaw) * q.x - Math.cos(yaw) * q.z; const sc = l * (1.9 - fx); if (l < 1.45 && fx > .3 && sc < bd) { bd = sc; near = d; } } $('#hint').classList.toggle('on', !!near && state.ready); if (near) $('#hint').textContent = (TOUCH ? 'Tap' : 'Click or press E') + (near.t ? ' to close the door' : ' to open the door');
-    let ch = false; for (const k in doorG) { const d = doorG[k]; if (Math.abs(d.a - d.t) > .001) { d.a += (d.t - d.a) * Math.min(1, dt * 4); if (Math.abs(d.a - d.t) < .004) d.a = d.t; d.o.rotation.y = d.a * d.swing * Math.PI / 180; ch = true; } } if (ch && !state.evening) shadows([sh0]);
+    let ch = false; for (const k in doorG) { const d = doorG[k]; d.open.value = d.a * d.a * (3 - 2 * d.a); if (Math.abs(d.a - d.t) > .001) { d.a += (d.t - d.a) * Math.min(1, dt * 4); if (Math.abs(d.a - d.t) < .004) d.a = d.t; d.o.rotation.y = d.a * d.swing * Math.PI / 180; d.open.value = d.a * d.a * (3 - 2 * d.a); ch = true; } } if (ch && !state.evening) shadows([sh0]);
     const inn = inHome(cam.position); let bestR = null; if (inn) { let b = 1e9; for (const n in rooms) { const l = rooms[n].p.distanceToSquared(cam.position); if (rooms[n].env && l < b) { b = l; bestR = rooms[n]; } } } glass.uniforms.env.value = bestR ? bestR.env.texture : outside.env; glass.uniforms.k.value = 1;
-    for (const m of PL) { const u = m.userData; const d = u.c.distanceTo(cam.position) - u.r; if (u.kind !== 'tree') m.visible = d < (u.leaf ? u.far : 13) * (inn && u.kind === 'small' ? .7 : 1); else if (!u.leaf) m.geometry.setDrawRange(0, d > 16 ? u.split : Infinity); }
-    const T = target(); state.ev = state.ev === null ? T : state.ev * Math.pow(T / state.ev, Math.min(1, dt * 2.2)); fin.uniforms.ex.value = state.ev; fin.uniforms.warm.value.set(...(state.evening ? (inn ? [.95, 1, 1.13] : [.95, 1, 1.12]) : inn ? (state.lamps ? [.98, 1, 1.05] : [.99, 1, 1.04]) : [1.02, 1, .97])); bloom.threshold = 2.2 / state.ev; bloom.strength = state.evening ? .22 : .12;
-    comp.render(dt); frames++; ft += raw; if (ft > 1000) { state.fps = Math.round(frames * 1000 / ft); if (state.show || Q.has('fps')) $('#fps').textContent = state.fps + ' fps'; if (state.ready && !Q.has('hq')) { if (state.fps < 38) { if (++slow > 2 && state.q > .8) { state.q = Math.max(.8, state.q - .2); size(); slow = 0; } } else slow = 0; } frames = 0; ft = 0; }
+    for (const m of PL) { const u = m.userData; const d = u.c.distanceTo(cam.position) - u.r; if (u.kind !== 'tree') m.visible = d < (u.leaf ? u.far : 13) * (inn && u.kind === 'small' ? .7 : 1) * (state.lite ? .6 / state.lite : 1); else if (!u.leaf) m.geometry.setDrawRange(0, d > 16 ? u.split : Infinity); }
+    closeUp(); const T = target(); state.ev = state.ev === null ? T : state.ev * Math.pow(T / state.ev, Math.min(1, dt * 2.2)); fin.uniforms.ex.value = state.ev; fin.uniforms.warm.value.set(...(state.evening ? (inn ? [.95, 1, 1.13] : [.95, 1, 1.12]) : inn ? (state.lamps ? [.98, 1, 1.05] : [.99, 1, 1.04]) : [1.02, 1, .97])); bloom.threshold = 2.2 / state.ev; bloom.strength = state.evening ? .12 : .03;
+    const done_ = mirrorPass(); comp.render(dt); done_ && done_(); frames++; ft += raw; if (ft > 1000) { state.fps = Math.round(frames * 1000 / ft); if (state.show || Q.has('fps')) $('#fps').textContent = state.fps + ' fps'; if (state.ready && !Q.has('hq')) { if (state.fps < 38) { fast = 0; if (++slow > 2) { slow = 0; if (state.q > 1) { state.q = Math.max(1, state.q - .25); size(); } else if (state.lite < 2) { state.lite++; S.uNr.value = 0; for (const n of NEAR) n.im.visible = false; } else if (state.q > .75) { state.q = .75; size(); } } } else { slow = 0; if (LOW && state.fps > 56 && !state.lite && state.q < 1.6 && ++fast > 4) { fast = 0; state.q += .2; size(); } } } frames = 0; ft = 0; }
   }
   /* wait for the pictures, then open */
   msg.textContent = 'Bringing in materials and light'; await new Promise(r => { const t = setInterval(() => { if (Object.values(texCache).every(t => t.image && (t.image.complete !== false))) { clearInterval(t); r(); } }, 60); setTimeout(() => { clearInterval(t); r(); }, 60000); });
   shadows(); apply(); go(Q.get('at') || 'Front path'); if (Q.has('evening')) { state.evening = true; apply(); } requestAnimationFrame(tick); state.ready = true; document.body.classList.add('ready'); setTimeout(() => $('#load').remove(), 900);
-})().catch(e => { console.error(e); msg.textContent = 'This browser could not open the walkthrough. Try a recent Chrome, Edge or Safari.'; });
+})().catch(e => { console.error(e); stop('Something went wrong while opening the walkthrough. Reload the page, or try a current Chrome, Edge, Safari or Firefox.'); });

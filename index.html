@@ -11,11 +11,12 @@ button{font:inherit;color:var(--ink);background:var(--pane);border:1px solid var
 #how{position:fixed;right:max(16px,env(safe-area-inset-right));bottom:max(20px,env(safe-area-inset-bottom));color:var(--ink);opacity:0;transition:opacity .6s;text-shadow:0 1px 5px rgba(0,0,0,.8);font-size:14px;text-align:right;pointer-events:none}.ready #how{opacity:.92}
 #load{position:fixed;inset:0;background:var(--bg);display:grid;place-content:center;justify-items:start;gap:14px;padding:32px;transition:opacity .8s;z-index:9}.ready #load{opacity:0;pointer-events:none}
 #load h1{font-weight:500;font-size:clamp(30px,5vw,46px);letter-spacing:-.015em;margin:0;line-height:1.08}#load p{margin:0;color:var(--dim);max-width:38ch}#bar{width:min(320px,76vw);height:3px;background:rgba(246,241,230,.16);border-radius:2px;overflow:hidden}#bar i{display:block;height:100%;width:0;background:var(--clay);transition:width .25s}
+#still{display:none;width:min(560px,86vw);border-radius:6px}.failed #still{display:block}.failed #bar,.failed #ui,.failed #how{display:none}.failed #load{opacity:1;pointer-events:auto}.failed #load p{max-width:56ch}
 #joy{position:fixed;width:104px;height:104px;margin:-52px 0 0 -52px;border:1px solid var(--line);border-radius:50%;background:rgba(24,29,23,.3);opacity:0;pointer-events:none;display:grid;place-items:center}#joy.on{opacity:1}#joy i{width:44px;height:44px;border-radius:50%;background:rgba(246,241,230,.6)}#fps{position:fixed;right:12px;top:10px;font-variant-numeric:tabular-nums;text-shadow:0 1px 4px #000}
 .tch{display:none}@media (pointer:coarse){.key{display:none}.tch{display:inline}}@media (max-width:720px){#how{bottom:auto;top:max(14px,env(safe-area-inset-top))}button{padding:10px 12px}}@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
 <div id="view"></div><div id="hint" role="status"></div><div id="fps"></div><div id="joy"><i></i></div>
 <div id="how"><span class="key">W A S D or arrows to walk, drag to look</span><span class="tch">Left thumb to walk, right thumb to look</span></div>
 <div id="ui"><div class="pick"><button id="p" aria-expanded="false" aria-controls="places">Go to</button><div id="places"></div></div><button id="t">Evening</button><button id="l">Lights off</button></div>
-<div id="load"><h1>Kivuli Orchard</h1><p id="msg" aria-live="polite">Opening the walkthrough</p><div id="bar"><i></i></div></div>
+<div id="load"><h1>Kivuli Orchard</h1><p id="msg" aria-live="polite">Opening the walkthrough</p><img id="still" alt="The living room of the two-bedroom home" loading="lazy"><div id="bar"><i></i></div></div>
 <script type="module" src="main.js"></script></body></html>

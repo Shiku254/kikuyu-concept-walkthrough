@@ -23,6 +23,16 @@ Then open http://localhost:8080. There is nothing to install or build.
 | Lamps on or off | L, or the Lights button | Lights button |
 | Show speed | F | |
 
+## Phones and older computers
+
+Phones, tablets and small computers get a lighter version by themselves: smaller textures, simpler shrubs and thinner grass. If the picture still runs slowly, the walkthrough lowers its own detail. Add `?low` to the address to ask for the light version, or `?hq` for full detail.
+
+The walkthrough needs WebGL. Where a browser can't provide it, the page says so and shows a still picture.
+
+## Garden planting
+
+The beds include plants that are common in Kenyan gardens and hedges: maigoya (*Plectranthus barbatus*), hibiscus, duranta, aloe, agapanthus and banana. They were modelled for this project.
+
 ## Files
 
 - `index.html`: the page and its buttons
